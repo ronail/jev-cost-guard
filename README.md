@@ -84,11 +84,19 @@ sequenceDiagram
   participant T as "Tools / Files"
 
   U->>M: Ask task
+  opt Optional PreToolUse gate (risky commands)
+    M->>J: PreToolUse (RISK_BELTS + risk / destructiveness)
+    J-->>M: allow / ask / deny
+  end
   M->>J: jev_find / jev_screen / jev_summarize
   J->>T: Read & score full bytes once (off-transcript)
   J-->>M: Typed verdict only (~7-24 tok: paths, ADMIT/QUARANTINE, or noul)
   M->>T: Read ONLY the matched lines verbatim
-  M-->>U: Full-quality answer (~5,000 tok body never bloats transcript)
+  opt Optional Stop gate (completion check)
+    M->>J: Closing claim + run facts (edits vs passing checks)
+    J-->>M: Allow stop, or block/continue if unverified
+  end
+  M-->>U: Full-quality, verified answer (~5,000 tok body never bloats transcript)
 ```
 
 ```mermaid
@@ -99,6 +107,8 @@ flowchart TD
   MCP --> Verdict["Typed Verdict (~7-24 tok)"]
   Verdict --> Main["Main Model (reads only needed lines verbatim)"]
   Lean --> Main
+  Main --> Gates["Optional Gates (PreToolUse / PostToolUse / Stop)"]
+  Gates --> Verified["Safe commands & verified completion"]
 ```
 
 A `jev_summarize` call reads a large result body **once** (`~(1.7 × body + ~280)` input tokens) and returns a constant **~24-token** `noul` verdict (of which the agent persists ~7 tokens). Instead of re-sending a ~5,000-token body across every subsequent turn, the transcript carries only the verdict:
