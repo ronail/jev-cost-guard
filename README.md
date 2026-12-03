@@ -77,17 +77,28 @@ See [Gates & Hooks](docs/gates.md) for policy configuration, host differences, a
 ## How It Saves Tokens
 
 ```mermaid
-flowchart LR
-  subgraph Without["Without jev (Full Payload Re-sent)"]
-    W1["Large output or files (~5,000 tok)"] --> W2["Transcript keeps all raw bytes"]
-    W2 --> W3["Main model re-reads ~5,000 tok on every turn"]
-  end
+sequenceDiagram
+  participant U as User
+  participant M as Main Model
+  participant J as "jev (Decision Model)"
+  participant T as "Tools / Files"
 
-  subgraph With["With jev (Judge Once, Read Verbatim Only What Matters)"]
-    J1["Large output or files (~5,000 tok)"] --> J2["jev scores once (jev_find / jev_screen / jev_summarize)"]
-    J2 --> J3["Typed verdict only (~7-24 tok: paths, ADMIT/QUARANTINE, or noul)"]
-    J3 --> J4["Main model reads only needed lines verbatim -> full quality, ~2,900 tok saved over 5 turns"]
-  end
+  U->>M: Ask task
+  M->>J: jev_find / jev_screen / jev_summarize
+  J->>T: Read & score full bytes once (off-transcript)
+  J-->>M: Typed verdict only (~7-24 tok: paths, ADMIT/QUARANTINE, or noul)
+  M->>T: Read ONLY the matched lines verbatim
+  M-->>U: Full-quality answer (~5,000 tok body never bloats transcript)
+```
+
+```mermaid
+flowchart TD
+  Fixed["Fixed Prompt (Tools + Skills Index)"] --> Skills["jev-skill-gate / jev-prompt-budget-audit"]
+  Skills --> Lean["Lean Fixed Prompt (<= 2.5 KB index)"]
+  Bloat["Large Tool Output / Files"] --> MCP["jev MCP (jev_find / jev_screen / jev_summarize)"]
+  MCP --> Verdict["Typed Verdict (~7-24 tok)"]
+  Verdict --> Main["Main Model (reads only needed lines verbatim)"]
+  Lean --> Main
 ```
 
 A `jev_summarize` call reads a large result body **once** (`~(1.7 × body + ~280)` input tokens) and returns a constant **~24-token** `noul` verdict (of which the agent persists ~7 tokens). Instead of re-sending a ~5,000-token body across every subsequent turn, the transcript carries only the verdict:
