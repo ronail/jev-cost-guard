@@ -84,14 +84,22 @@ sequenceDiagram
   participant T as "Tools / Files"
 
   U->>M: Ask task
+  opt Optional Skill Router (Hermes pre_llm_call / Antigravity PreInvocation)
+    M->>J: Match live skill roster
+    J-->>M: 1-line skill hint
+  end
   opt Optional PreToolUse gate (risky commands)
-    M->>J: PreToolUse (RISK_BELTS + risk / destructiveness)
+    M->>J: RISK_BELTS + risk / destructiveness check
     J-->>M: allow / ask / deny
   end
-  M->>J: jev_find / jev_screen / jev_summarize
+  M->>J: jev_find / jev_screen / jev_summarize / jev_health
   J->>T: Read & score full bytes once (off-transcript)
-  J-->>M: Typed verdict only (~7-24 tok: paths, ADMIT/QUARANTINE, or noul)
+  J-->>M: Typed verdict (~7-24 tok) + logs usage to jev-analytics
   M->>T: Read ONLY the matched lines verbatim
+  opt Optional PostToolUse gate (output > 4,000 chars)
+    T->>J: server.py --verdict
+    J-->>M: 1 advisory line (output unchanged)
+  end
   opt Optional Stop gate (completion check)
     M->>J: Closing claim + run facts (edits vs passing checks)
     J-->>M: Allow stop, or block/continue if unverified
@@ -101,14 +109,18 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-  Fixed["Fixed Prompt (Tools + Skills Index)"] --> Skills["jev-skill-gate / jev-prompt-budget-audit"]
-  Skills --> Lean["Lean Fixed Prompt (<= 2.5 KB index)"]
-  Bloat["Large Tool Output / Files"] --> MCP["jev MCP (jev_find / jev_screen / jev_summarize)"]
+  Fixed["Fixed Prompt (Tools + Skills Index)"] --> PromptSkills["jev-skill-gate / jev-prompt-budget-audit"]
+  PromptSkills --> Lean["Lean Fixed Prompt (<= 2.5 KB)"]
+  Lean --> Main["Main Model (reads only needed lines verbatim)"]
+  TurnSkills["Context & Triage Skills (context-economy, context-firewall, delegate-guard, test-output-triage, source-digest)"] --> Main
+  Bloat["Large Tool Output / Files"] --> MCP["jev MCP (jev_find / jev_screen / jev_summarize / jev_health)"]
+  MCP --> Providers["Providers & Fallback (TypeSafe jev-1.13.0 -> Liquid d1.2 -> OpenCode Zen)"]
   MCP --> Verdict["Typed Verdict (~7-24 tok)"]
-  Verdict --> Main["Main Model (reads only needed lines verbatim)"]
-  Lean --> Main
+  Verdict --> Main
+  MCP --> Analytics["jev-analytics Ledger (calls.jsonl -> opt-in cost report)"]
+  Router["Optional Skill Router (Hermes pre_llm_call / Antigravity PreInvocation)"] --> Main
   Main --> Gates["Optional Gates (PreToolUse / PostToolUse / Stop)"]
-  Gates --> Verified["Safe commands & verified completion"]
+  Gates --> Verified["Safe commands, output verdicts & verified completion"]
 ```
 
 A `jev_summarize` call reads a large result body **once** (`~(1.7 × body + ~280)` input tokens) and returns a constant **~24-token** `noul` verdict (of which the agent persists ~7 tokens). Instead of re-sending a ~5,000-token body across every subsequent turn, the transcript carries only the verdict:
