@@ -76,6 +76,20 @@ See [Gates & Hooks](docs/gates.md) for policy configuration, host differences, a
 
 ## How It Saves Tokens
 
+```mermaid
+flowchart LR
+  subgraph Without["Without jev (Full Payload Re-sent)"]
+    W1["Large output or files (~5,000 tok)"] --> W2["Transcript keeps all raw bytes"]
+    W2 --> W3["Main model re-reads ~5,000 tok on every turn"]
+  end
+
+  subgraph With["With jev (Judge Once, Read Verbatim Only What Matters)"]
+    J1["Large output or files (~5,000 tok)"] --> J2["jev scores once (jev_find / jev_screen / jev_summarize)"]
+    J2 --> J3["Typed verdict only (~7-24 tok: paths, ADMIT/QUARANTINE, or noul)"]
+    J3 --> J4["Main model reads only needed lines verbatim -> full quality, ~2,900 tok saved over 5 turns"]
+  end
+```
+
 A `jev_summarize` call reads a large result body **once** (`~(1.7 × body + ~280)` input tokens) and returns a constant **~24-token** `noul` verdict (of which the agent persists ~7 tokens). Instead of re-sending a ~5,000-token body across every subsequent turn, the transcript carries only the verdict:
 
 - **Break-even:** ~2–3 subsequent model calls
