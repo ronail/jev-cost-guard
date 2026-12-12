@@ -42,7 +42,7 @@ jobs:
   release:
     name: tag and release
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -61,53 +61,83 @@ jobs:
           print(f"tag=v{version}")
           PY
 
-      # Idempotent: a merge that does not bump plugin.json releases nothing, so
-      # a docs or hooks commit on main costs one query and stops.
-      # Fails closed — a failed query must never be read as "tag missing".
-      - name: Is this version already tagged?
-        id: tagged
+      # Idempotent, and keyed on the RELEASE rather than only the tag: a version
+      # that is tagged but whose release never landed has to heal on a later
+      # run. That is exactly the state the manual v0.10.1 backfill left behind.
+      # Fails closed — a failed lookup aborts rather than reading as "absent".
+      - name: Does this version have a tag and a release?
+        id: state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
         run: |
           set -euo pipefail
-          tag='${{ steps.v.outputs.tag }}'
-          existing=$(git ls-remote --tags --refs origin "refs/tags/$tag")
+          if ! existing=$(git ls-remote --tags --refs origin "refs/tags/$TAG"); then
+            echo "::error::tag lookup failed, refusing to guess: $existing"
+            exit 1
+          fi
           if [ -n "$existing" ]; then
-            echo "already=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::$tag already exists on origin — nothing to release."
+            echo "tag=true" >> "$GITHUB_OUTPUT"
           else
-            echo "already=false" >> "$GITHUB_OUTPUT"
+            echo "tag=false" >> "$GITHUB_OUTPUT"
+          fi
+          if out=$(gh release view "$TAG" --json tagName 2>&1); then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$TAG is already released — nothing to do."
+          elif printf '%s' "$out" | grep -qiE 'not found|HTTP 404'; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::release lookup failed, refusing to guess: $out"
+            exit 1
           fi
 
       # tests/test_changelog.py already pins this section to plugin.json, so a
       # failure here means that invariant was bypassed rather than that the
       # changelog is merely missing.
       - name: Extract the changelog section
-        if: steps.tagged.outputs.already == 'false'
+        if: steps.state.outputs.release == 'false'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
         run: |
           set -euo pipefail
-          python3 - '${{ steps.v.outputs.version }}' > notes.md <<'PY'
+          python3 - "$VERSION" > notes.md <<'PY'
           import re, sys
           version = sys.argv[1]
           text = open("CHANGELOG.md").read()
-          m = re.search(r"^## \[%s\][^\n]*\n" % re.escape(version), text, re.M)
+          # `$` under re.M matches before a newline, so a heading that is the
+          # last line with no trailing newline still matches.
+          m = re.search(r"^## \[%s\][^\n]*$" % re.escape(version), text, re.M)
           if not m:
               sys.exit(f"CHANGELOG.md has no '## [{version}]' section — refusing to publish")
-          end = text.find("\n## [", m.end())
-          body = text[m.end(): end if end != -1 else len(text)].strip()
+          # Line-anchored search, so a section followed immediately by the next
+          # heading (no blank line) still cuts at the right place.
+          rest = text[m.end():]
+          nxt = re.search(r"^## \[", rest, re.M)
+          body = (rest[: nxt.start()] if nxt else rest).strip()
           if not body:
               sys.exit(f"The '## [{version}]' section is empty — refusing to publish")
           print(body)
           PY
 
-      # Annotated tag first so the release has a real address, then
-      # --verify-tag so gh cannot invent the tag at the default-branch tip.
+      # The tag is annotated, which requires a committer identity: checkout sets
+      # none, and the runner's hostname yields a full FQDN, so `git tag -a` dies
+      # with "empty ident name" rather than picking a default. Passed per-command
+      # instead of `git config` so nothing leaks into later steps.
+      # Annotated tag first so the release has a real address, then --verify-tag
+      # so gh cannot invent the tag at the default-branch tip.
       - name: Tag and publish
-        if: steps.tagged.outputs.already == 'false'
+        if: steps.state.outputs.release == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          HAVE_TAG: ${{ steps.state.outputs.tag }}
         run: |
           set -euo pipefail
-          tag='${{ steps.v.outputs.tag }}'
-          git tag -a "$tag" -m "$(cat notes.md)"
-          git push origin "$tag"
-          gh release create "$tag" --verify-tag --title "$tag" --notes-file notes.md
-          echo "::notice::Released $tag"
+          if [ "$HAVE_TAG" = "false" ]; then
+            git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                tag -a "$TAG" -m "$(cat notes.md)"
+            git push origin "$TAG"
+          fi
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
+          echo "::notice::Released $TAG"
