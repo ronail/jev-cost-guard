@@ -1,5 +1,5 @@
 name: jev-cost-guard-skill-router
-version: 0.1.0
+version: 0.1.1
 description: "Native pre_llm_call hook: asks TypeSafe Jev which installed skill (if any) fits the current turn and injects one advisory line naming it. Shadow by default. Never rewrites content; the model still chooses to act. Fail-open: never breaks a turn."
 license: MIT
 homepage: https://github.com/ronail/jev-cost-guard
@@ -54,7 +54,7 @@ config_schema:
   roster_dir:
     type: str
     default: ""
-    description: "Comma-separated skill dirs to scan. Empty = scan <hermes_home>/skills and profiles/*/skills."
+    description: "Comma-separated skill dirs to scan. Empty = the active profile's <hermes_home>/skills plus <hermes_home>/plugins/*/skills, skipping archived and cache dirs. Sibling profiles are never scanned."
   cache_path:
     type: str
     default: ""
