@@ -11,7 +11,7 @@ It mirrors the [`typesafe-skill-router`](https://github.com/DECRUX9812/typesafe-
 ## How It Runs
 
 1. Registers a host `pre_llm_call` hook (`provides_hooks: [pre_llm_call]` requires a native `__init__.py` + `plugin.yaml`).
-2. On each fresh user turn, asks **jev** via [`../mcp/jev/server.py`](../mcp/jev/server.py) (`_systemone_post`) which installed skill fits — sending **only** the live skill roster (name + first 200 chars of each `description`, chunked at 240; shortlisted candidates also send the first 700 chars of `SKILL.md`). No history, files, or credentials are sent.
+2. On each fresh user turn, asks **jev** via [`../mcp/jev/server.py`](../mcp/jev/server.py) (`_systemone_post`) which installed skill fits — sending **only** the live skill roster of the active profile (name + first 200 chars of each `description`, chunked at 240; shortlisted candidates also send the first 700 chars of `SKILL.md`). "Live" means what the profile can actually load: archived and cache directories are skipped, and sibling profiles are never scanned. No history, files, or credentials are sent.
 3. If a skill passes the `gate` + `fits` thresholds, it logs the decision; in `live` mode it injects **one advisory line** naming the skill (the model still chooses whether to load it).
 
 ---
@@ -43,7 +43,7 @@ No key is required for the Zen free tier (`Bearer public`, `jev-1.13-free`); `TY
 | `suggest_chars` | `4000` | turns longer than this are left alone |
 | `timeout` | `10.0` | TypeSafe wall-clock budget for one routing decision |
 | `model` | *auto* | empty = `_resolve_jev_target` picks `jev-1.13.0` (TypeSafe) or `jev-1.13-free` (keyless Zen) |
-| `roster_dir` | *auto* | comma-separated skill dirs; empty = scan `<hermes_home>/skills`, `profiles/*/skills`, `plugins/*/skills` |
+| `roster_dir` | *auto* | comma-separated skill dirs; empty = the active profile's `<hermes_home>/skills` plus `<hermes_home>/plugins/*/skills`, skipping archived and cache dirs. Sibling profiles are never scanned |
 | `cache_path` | *off* | JSON cache keyed by `mode|model|roster|turn` to skip repeat API calls |
 | `log_path` | *off* | one line per routed turn |
 
@@ -53,7 +53,7 @@ No key is required for the Zen free tier (`Bearer public`, `jev-1.13-free`); `TY
 
 ```sh
 cd native/skill-router
-python -m pytest tests -q            # 9/9 offline probes (transport mocked)
+python -m pytest tests -q            # 18/18 offline probes (transport mocked)
 hermes plugins validate .            # manifest parses; register() runs isolated
 hermes -p dev plugins call jev-skill-router status
 ```

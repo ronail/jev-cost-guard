@@ -54,7 +54,7 @@ config_schema:
   roster_dir:
     type: str
     default: ""
-    description: "Comma-separated skill dirs to scan. Empty = scan <hermes_home>/skills and profiles/*/skills."
+    description: "Comma-separated skill dirs to scan. Empty = the active profile's <hermes_home>/skills plus <hermes_home>/plugins/*/skills, skipping archived and cache dirs. Sibling profiles are never scanned."
   cache_path:
     type: str
     default: ""
