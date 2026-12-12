@@ -7,10 +7,14 @@ there is no third-party plugin dependency:
 * It asks Jev (`jev-1.13.0` on TypeSafe, `jev-1.13-free` on the zen relay — the
   provider/model is resolved per call by `mcp/jev/server._resolve_jev_target`,
   so nothing is pinned here and keyless `Bearer public` zen works) which
-  installed skill, if any, fits the turn, using ONLY the live skill roster
-  (name + first 200 chars of `description`, chunked; shortlisted candidates also
-  send the first `excerpt` chars of their `SKILL.md`). Never sent: conversation
-  history, files, memory, or credentials.
+  installed skill, if any, fits the turn, using ONLY the live skill roster of
+  the ACTIVE profile (name + first 200 chars of `description`, chunked;
+  shortlisted candidates also send the first `excerpt` chars of their
+  `SKILL.md`). "Live" mirrors Hermes core: skills under excluded dirs
+  (`.archive`, `.git`, caches, … — `agent.skill_utils.EXCLUDED_SKILL_DIRS`)
+  and skills belonging to other profiles are not loadable here, so they are
+  never sent to jev. Never sent: conversation history, files, memory, or
+  credentials.
 * If a skill fits (gate + fits thresholds, enforced in code), in `live` mode it
   injects one advisory line naming the skill. In `shadow` mode it logs the
   decision and injects nothing.
@@ -38,6 +42,31 @@ from pathlib import Path
 from typing import Any, Optional
 
 log = logging.getLogger("jev_skill_router")
+
+# Mirrored from Hermes core `agent.skill_utils.EXCLUDED_SKILL_DIRS` (the set the
+# prompt index and skill_view scan with). Skills under these dirs are archived /
+# VCS / dependency / cache trees and are NOT loadable, so they must never be
+# rostered. Kept as a local copy: this hook must not import Hermes core (it runs
+# standalone inside the host process and stays inert when transport is absent).
+_EXCLUDED_SKILL_DIRS = frozenset((
+    ".git", ".github", ".hub", ".archive", ".curator_backups", ".locks",
+    ".venv", "venv", "node_modules", "site-packages", "__pycache__",
+    ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+))
+
+
+def _iter_skill_files(root: Path):
+    """Yield loadable SKILL.md files under `root` (excluded dirs pruned).
+
+    Single walker shared by `roster()` and `_excerpt_for` so the excerpt lookup
+    can never disagree with the roster about which skills exist.
+    """
+    if not root.is_dir():
+        return
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _EXCLUDED_SKILL_DIRS]
+        if "SKILL.md" in filenames:
+            yield Path(dirpath) / "SKILL.md"
 
 
 # --- reuse this repo's transport (mcp/jev/server.py), never duplicate it ------
@@ -135,12 +164,14 @@ class Router:
         cfg = str(self._cfg("roster_dir", "") or "").strip()
         if cfg:
             return [Path(p) for p in cfg.split(",") if p.strip()]
-        home = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
+        home = _active_home()
         dirs = [home / "skills"]
-        for p in home.glob("profiles/*/skills"):
-            dirs.append(p)
-        for p in (home / "plugins").glob("*/skills"):
-            dirs.append(p)
+        # Plugins of the ACTIVE home only: <home>/plugins/*/skills. When the
+        # active home IS a profile dir (HERMES_HOME=.../profiles/<p>) this is
+        # that profile's plugins; when it is the root home (default profile)
+        # it is the default profile's plugins. Other profiles' plugin skills
+        # are not loadable by this profile's skill_view, so they stay out.
+        dirs += sorted((home / "plugins").glob("*/skills"))
         return dirs
 
     def roster(self) -> list[tuple[str, str]]:
@@ -148,9 +179,7 @@ class Router:
         seen: set[str] = set()
         out: list[tuple[str, str]] = []
         for d in self._roster_dirs():
-            if not d.is_dir():
-                continue
-            for md in d.rglob("SKILL.md"):
+            for md in _iter_skill_files(d):
                 try:
                     head = md.read_text(encoding="utf-8", errors="ignore")
                 except OSError:
@@ -310,13 +339,54 @@ def _fm(text: str, key: str) -> str:
     return ""
 
 
+def _active_home() -> Path:
+    """The Hermes home whose skills this process can load — mirrors core
+    `get_hermes_home()` precedence without importing it:
+
+    1. context-local override (`hermes_scope.current_state().home`, read via
+       `sys.modules` exactly as core does — no import),
+    2. `HERMES_HOME` with `~`/env expansion,
+    3. platform default `~/.hermes`.
+
+    Profile scoping follows from (1)/(2): Hermes selects a profile by pointing
+    `HERMES_HOME` at `<root>/profiles/<name>` (see `hermes_cli/profiles.py`), so
+    `<home>/skills` IS that profile's library and sibling `profiles/*` dirs are
+    never scanned — exactly what core's `get_skills_dir()` does.
+
+    `HERMES_PROFILE` is deliberately NOT a scope signal: core never reads it for
+    skill discovery (it is an identity/author label, e.g. the kanban dispatcher
+    pins it on workers). It is consulted here only when no home signal exists at
+    all, where it is the sole hint of which profile this turn belongs to.
+    """
+    import sys
+    state = getattr(sys.modules.get("hermes_scope"), "current_state", None)
+    if state is not None:
+        try:
+            scoped = state().home
+        except (AttributeError, TypeError):  # scope object without a home
+            scoped = None
+        if scoped:
+            return Path(scoped)
+    raw = os.environ.get("HERMES_HOME", "").strip()
+    if raw:
+        return Path(os.path.expanduser(os.path.expandvars(raw)))
+    default = Path.home() / ".hermes"
+    profile = os.environ.get("HERMES_PROFILE", "").strip()
+    if profile and (default / "profiles" / profile / "skills").is_dir():
+        return default / "profiles" / profile
+    return default
+
+
 def _excerpt_for(name: str, roster: list[tuple[str, str]], n: int) -> str:
-    """Return the first `n` chars of the SKILL.md for `name` (scans roster dirs)."""
+    """Return the first `n` chars of the SKILL.md for `name` (scans roster dirs).
+
+    Uses the same `_iter_skill_files` walker as `roster()`, so an archived or
+    other-profile skill can never produce an excerpt for a name the roster
+    would not have sent to jev in the first place.
+    """
     r = Router()
     for d in r._roster_dirs():
-        if not d.is_dir():
-            continue
-        for md in d.rglob("SKILL.md"):
+        for md in _iter_skill_files(d):
             if _fm(md.read_text("utf-8", "ignore"), "name") == name:
                 try:
                     return md.read_text("utf-8", "ignore")[:n]
