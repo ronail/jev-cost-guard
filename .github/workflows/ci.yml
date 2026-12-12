@@ -10,8 +10,11 @@ permissions:
   contents: read
 
 concurrency:
+  # Serialise push-to-main runs so two merges cannot release the same version
+  # twice; only supersede pull-request runs. Cancelling a push run mid-publish
+  # can leave a pushed tag with no release behind it.
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -33,3 +36,78 @@ jobs:
       # cover — that no skill names another harness's CLI unconditionally.
       - name: Guard the harness-agnostic invariant
         run: python3 scripts/check_harness_agnostic.py
+
+  # Publishing is gated on the suite in this same file: cross-file `needs` does
+  # not exist, and an ungated release job would publish from a red main.
+  release:
+    name: tag and release
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the manifest version
+        id: v
+        run: |
+          set -euo pipefail
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          version = json.load(open("plugin.json"))["version"]
+          print(f"version={version}")
+          print(f"tag=v{version}")
+          PY
+
+      # Idempotent: a merge that does not bump plugin.json releases nothing, so
+      # a docs or hooks commit on main costs one query and stops.
+      # Fails closed — a failed query must never be read as "tag missing".
+      - name: Is this version already tagged?
+        id: tagged
+        run: |
+          set -euo pipefail
+          tag='${{ steps.v.outputs.tag }}'
+          existing=$(git ls-remote --tags --refs origin "refs/tags/$tag")
+          if [ -n "$existing" ]; then
+            echo "already=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$tag already exists on origin — nothing to release."
+          else
+            echo "already=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # tests/test_changelog.py already pins this section to plugin.json, so a
+      # failure here means that invariant was bypassed rather than that the
+      # changelog is merely missing.
+      - name: Extract the changelog section
+        if: steps.tagged.outputs.already == 'false'
+        run: |
+          set -euo pipefail
+          python3 - '${{ steps.v.outputs.version }}' > notes.md <<'PY'
+          import re, sys
+          version = sys.argv[1]
+          text = open("CHANGELOG.md").read()
+          m = re.search(r"^## \[%s\][^\n]*\n" % re.escape(version), text, re.M)
+          if not m:
+              sys.exit(f"CHANGELOG.md has no '## [{version}]' section — refusing to publish")
+          end = text.find("\n## [", m.end())
+          body = text[m.end(): end if end != -1 else len(text)].strip()
+          if not body:
+              sys.exit(f"The '## [{version}]' section is empty — refusing to publish")
+          print(body)
+          PY
+
+      # Annotated tag first so the release has a real address, then
+      # --verify-tag so gh cannot invent the tag at the default-branch tip.
+      - name: Tag and publish
+        if: steps.tagged.outputs.already == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag='${{ steps.v.outputs.tag }}'
+          git tag -a "$tag" -m "$(cat notes.md)"
+          git push origin "$tag"
+          gh release create "$tag" --verify-tag --title "$tag" --notes-file notes.md
+          echo "::notice::Released $tag"
