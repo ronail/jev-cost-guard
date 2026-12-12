@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # tests/ imports nothing outside the standard library except pytest;
+      # mcp/jev/server.py, hooks/ and scripts/ are stdlib-only.
+      - name: Install the only test dependency
+        run: python3 -m pip install --quiet --disable-pip-version-check pytest
+      - name: Run the suite
+        run: python3 -m pytest tests/ -q
+      # The suite pins the packaging invariants; this pins the one it does not
+      # cover — that no skill names another harness's CLI unconditionally.
+      - name: Guard the harness-agnostic invariant
+        run: python3 scripts/check_harness_agnostic.py
