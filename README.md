@@ -145,6 +145,7 @@ See [Token Savings & Benchmarks](docs/token-savings.md) for the full measured ta
 | [Native Skill Router](docs/hermes-skill-router.md) | Optional Hermes `pre_llm_call` skill-routing hook (`native/skill-router`) |
 | [Token Savings & Benchmarks](docs/token-savings.md) | Measured `jev_summarize` benchmarks, fixed-prompt cuts, and `jev-analytics` |
 | [Liquid `d1.2` Evaluation](docs/liquid-d1.2-evaluation.md) | Measured Liquid `d1.2` A/B comparison and TypeSafe-first fallback decision |
+| [Decision Model Options](docs/decision-model-options.md) | Decision-model research & decision (2026-12-12): jev vs Liquid d1.3 vs Decider v1.3 vs Gemini, per-path verdict, A/B criteria |
 | [Changelog](CHANGELOG.md) | Release notes, starting at `0.10.1` |
 
 Licensed under [MIT](LICENSE).

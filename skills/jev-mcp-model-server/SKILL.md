@@ -20,9 +20,20 @@ relay-gated (requires an OpenCode UA + `Authorization`; a bare/missing bearer yi
 403 FreeTierError, or 403/1010 without an OpenCode UA). Whenever a skill would
 otherwise call the jev model directly, route it through this MCP (`mcp/jev/server.py`)
 instead — it resolves the key from the env the harness gives it and sends the correct fingerprint
-+ auth. The primary model in scope is `jev-1.13-free`; on free
-exhaustion (HTTP 429/403) with a real key, falls back to paid `jev-1.13` (same
-key/endpoint/UA; `JEV_FALLBACK_TO_PAID` default 1, `=0` fails open, no-key never).
++ auth. The primary model is **whichever route your keys select, not a fixed
+default**: `_resolve_jev_target` makes `jev-1.13-free` primary only while no
+`TYPESAFE_API_KEY` is configured — with that key present, TypeSafe direct
+`jev-1.13.0` becomes primary automatically, and `JEV_PROVIDER=opencode` is the
+only way to keep the free relay first. On
+free exhaustion (HTTP 429/403) with a real key, `JEV_FALLBACK_TO_PAID` (default 1;
+`=0` fails open, no-key never) tries TypeSafe `jev-1.13.0` first when
+`TYPESAFE_API_KEY` exists, then Liquid `d1.2` when `LIQUID_API_KEY` exists, then
+paid `jev-1.13` on the same OpenCode endpoint. Keep TypeSafe first when both
+keys exist: d1.2's lower cost does not offset ranking drift unless the decision
+thresholds are re-tuned. Liquid shipped `d1.3` on 2026-12-11 at the same $0.02
+with a 65,536-token question budget, so `d1.2` is now the previous model; the pin
+stays `d1.2` anyway until an A/B clears a swap — options, prices and the
+promote/keep/reject criteria are in `docs/decision-model-options.md`.
 
 ## Procedure (in order)
 
@@ -40,7 +51,7 @@ Wire the server into the harness you are running in — never another runtime's 
 - Do NOT use `/chat/completions` for jev — it 400s `ModelProtocolUnsupported`.
 
 ### 3. Reuse the harness's own secret WITHOUT committing it
-- Key precedence: JEV_API_KEY -> OPENCODE_ZEN_API_KEY -> (Hermes only) the active profile `.env`, read directly, never echoed.
+- Key precedence: JEV_API_KEY -> OPENCODE_ZEN_API_KEY -> (Hermes only) `~/.hermes/.env` -> the active profile `.env`, read directly, never echoed.
 - Do not reach into another runtime's config for a key: if it isn't in your env, the harness you're in hasn't been configured yet.
 - Debug logs print yes/no + masked prefix/suffix only.
 
@@ -73,7 +84,7 @@ always `python3 <repo>/mcp/jev/server.py`; only the registry differs:
 
 | harness | register with | credentials |
 |---|---|---|
-| Hermes | `hermes -p <profile> mcp add jev --command python3 --args <repo>/mcp/jev/server.py`, or `mcp_servers` in the profile `config.yaml` | profile `.env`, or `--env JEV_MODEL=…` |
+| Hermes | `hermes -p <profile> mcp add jev --command python3 --args <repo>/mcp/jev/server.py`, or `mcp_servers` in the profile `config.yaml` | `~/.hermes/.env` (one key for every profile), then the profile `.env`, or `--env JEV_MODEL=…` |
 | Claude Code | `mcpServers.jev` in the Claude Code config (plus `hooks.PostToolUse` for the gate) | that config's `env`, or the OS environment |
 | Codex | `codex mcp add jev -- python3 <repo>/mcp/jev/server.py`, or `[mcp_servers.jev]` in `config.toml` | `env_vars` / `[mcp_servers.jev.env]` |
 | Antigravity | `agy plugin install .` (bundles `mcp_config.json`), or `.agents/mcp_config.json` for one workspace | that file's `env`, `$PLUGIN_DATA/api_key`, or the OS environment |
@@ -81,8 +92,9 @@ always `python3 <repo>/mcp/jev/server.py`; only the registry differs:
 
 Rules that keep this portable: register in **your** harness only; never run another
 runtime's CLI or edit another runtime's config from here; and put the key in the
-place that harness reads (Hermes: the profile `.env`; others: their own config or
-the process env — never a file owned by a different harness).
+place that harness reads (Hermes: `~/.hermes/.env` first, then the profile
+`.env`; others: their own config or the process env — never a file owned by a
+different harness).
 
 ### Auto-gate (soft, never blocks)
 
@@ -94,8 +106,9 @@ baked into the server — the hook hosts no MCP server). jev answers the
 `is_successful` noul question and the hook prints a JSON verdict line; it
 **always exits 0**, so a jev slip (rate limit / no key / 5xx) never stalls a
 session — this is a soft gate that *annotates* results, it does not mutate the
-transcript. The verdict reuses `_jev_ask`, so the same auth + paid-jev fallback
-(`JEV_FALLBACK_TO_PAID` / `JEV_FALLBACK_MODEL`) applies; no-key runs free-tier
+transcript. The verdict reuses `_jev_ask`, so the same auth + fallback order
+applies: TypeSafe direct, then Liquid d1.2, then paid jev on OpenCode
+(`JEV_FALLBACK_TO_PAID` / `JEV_FALLBACK_MODEL`); no-key runs free-tier
 `Bearer public` with no fallback. Register it the same way as the server — in your
 own harness's hook registry (Claude Code: `hooks.PostToolUse` in its config; Codex: a
 tool-result hook in its `config.toml`; anything else: its hook mechanism). The
