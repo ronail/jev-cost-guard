@@ -142,3 +142,116 @@ def test_fm_strips_quotes():
     md = "---\nname: \"my skill\"\ndescription: a `quoted` skill\n---\nbody"
     assert _fm(md, "name") == "my skill"
     assert _fm(md, "description") == "a `quoted` skill"
+
+
+# --- #44: roster must be the LIVE roster -----------------------------------
+# Archived (dot-dir) skills and other profiles' skills are not loadable by the
+# active profile, so they must never reach jev or an advisory line.
+
+def _write_skill(root: Path, rel: str, name: str) -> None:
+    p = root / rel / "SKILL.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(
+        f"---\nname: {name}\ndescription: does {name} things\n---\nbody\n",
+        encoding="utf-8")
+
+
+def test_roster_skips_archived_skills(skills_dir):
+    _write_skill(skills_dir, ".archive/old-skill", "old-skill")
+    r = Router(ctx=None, settings={"roster_dir": str(skills_dir)})
+    names = [n for n, _ in r.roster()]
+    assert "old-skill" not in names
+    assert "jev-source-digest" in names  # live skills still rostered
+
+
+def test_roster_skips_other_dot_dirs(skills_dir):
+    _write_skill(skills_dir, ".curator_backups/backup-skill", "backup-skill")
+    r = Router(ctx=None, settings={"roster_dir": str(skills_dir)})
+    assert "backup-skill" not in [n for n, _ in r.roster()]
+
+
+def test_roster_scopes_to_active_profile(tmp_path, monkeypatch):
+    # Hermes selects a profile by pointing HERMES_HOME at profiles/<name>.
+    # Sibling profiles on disk must never leak into this profile's roster.
+    home = tmp_path / ".hermes"
+    _write_skill(home / "profiles" / "dev" / "skills", "dev-skill", "dev-skill")
+    _write_skill(home / "profiles" / "product" / "skills", "product-skill", "product-skill")
+    monkeypatch.setenv("HERMES_HOME", str(home / "profiles" / "dev"))
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    names = [n for n, _ in Router(ctx=None, settings={}).roster()]
+    assert "dev-skill" in names
+    assert "product-skill" not in names
+
+
+def test_roster_root_home_mirrors_core(tmp_path, monkeypatch):
+    # HERMES_HOME at the root = the default profile, exactly as core resolves
+    # it. profiles/*/skills are NOT part of that index, whatever HERMES_PROFILE
+    # says (core never reads it for skill discovery).
+    home = tmp_path / ".hermes"
+    _write_skill(home / "skills", "root-skill", "root-skill")
+    _write_skill(home / "profiles" / "dev" / "skills", "dev-skill", "dev-skill")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_PROFILE", "dev")
+    names = [n for n, _ in Router(ctx=None, settings={}).roster()]
+    assert "root-skill" in names
+    assert "dev-skill" not in names
+
+
+def test_roster_profile_env_alone_narrows(tmp_path, monkeypatch):
+    # No home signal at all: HERMES_PROFILE is the only hint, so narrow to it.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.setenv("HERMES_PROFILE", "dev")
+    home = tmp_path / ".hermes"
+    _write_skill(home / "skills", "root-skill", "root-skill")
+    _write_skill(home / "profiles" / "dev" / "skills", "dev-skill", "dev-skill")
+    _write_skill(home / "profiles" / "product" / "skills", "product-skill", "product-skill")
+    names = [n for n, _ in Router(ctx=None, settings={}).roster()]
+    assert "dev-skill" in names
+    assert "product-skill" not in names
+
+
+def test_roster_plugin_skills_of_active_home(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    _write_skill(home / "plugins" / "jev-cost-guard" / "skills", "plug-skill", "plug-skill")
+    _write_skill(home / "profiles" / "product" / "plugins" / "x" / "skills", "other-plug", "other-plug")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    names = [n for n, _ in Router(ctx=None, settings={}).roster()]
+    assert "plug-skill" in names
+    assert "other-plug" not in names
+
+
+def test_roster_profile_home_env(tmp_path, monkeypatch):
+    # HERMES_HOME pointing AT the profile dir (the live gateway layout):
+    # that profile's skills load, other profiles' do not leak in.
+    home = tmp_path / ".hermes"
+    _write_skill(home / "profiles" / "dev" / "skills", "dev-skill", "dev-skill")
+    _write_skill(home / "profiles" / "product" / "skills", "product-skill", "product-skill")
+    monkeypatch.setenv("HERMES_HOME", str(home / "profiles" / "dev"))
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    names = [n for n, _ in Router(ctx=None, settings={}).roster()]
+    assert "dev-skill" in names
+    assert "product-skill" not in names
+
+
+def test_roster_dir_config_still_wins(tmp_path, monkeypatch):
+    custom = tmp_path / "custom"
+    _write_skill(custom, "custom-skill", "custom-skill")
+    home = tmp_path / ".hermes"
+    _write_skill(home / "profiles" / "dev" / "skills", "dev-skill", "dev-skill")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_PROFILE", "dev")
+    r = Router(ctx=None, settings={"roster_dir": str(custom)})
+    assert [n for n, _ in r.roster()] == ["custom-skill"]
+
+
+def test_excerpt_for_ignores_archived(skills_dir, monkeypatch):
+    from jev_skill_router import _excerpt_for
+    # roster_dir via env-free direct call: _excerpt_for builds its own Router(),
+    # so scope it through HERMES_HOME to a fixture home.
+    home = skills_dir.parent
+    _write_skill(skills_dir, ".archive/old-skill", "old-skill")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    assert _excerpt_for("old-skill", [], 700) == ""
