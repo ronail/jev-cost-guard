@@ -1,0 +1,48 @@
+{
+  "jev-verdict": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 \"/Users/ronail/Projects/jev-cost-guard/hooks/antigravity-jev-verdict.py\"",
+        "timeout": 30
+      }
+    ]
+  },
+  "jev-pretool-gate": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"/Users/ronail/Projects/jev-cost-guard/hooks/pretool-gate.py\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  },
+  "jev-post-tool": {
+    "PostToolUse": [
+      {
+        "matcher": "run_command|write_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"/Users/ronail/Projects/jev-cost-guard/hooks/claude-codex-jev-verdict.py\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  },
+  "jev-stop-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 \"/Users/ronail/Projects/jev-cost-guard/hooks/stop-gate.py\"",
+        "timeout": 30
+      }
+    ]
+  }
+}

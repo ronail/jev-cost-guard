@@ -78,6 +78,19 @@ experiments, but it is not the auto-selected default.
 - The `d1.2` route is hosted-only. Self-hosted open d1 weights are a separate
   evaluation, not covered by this result.
 
+## Related research
+
+[`decision-model-options.md`](decision-model-options.md) (2026-12-12) compares the
+full option set on the same criteria — this measurement (drift, tokens, cost,
+latency) is the evidence base for the "TypeSafe-first" order above, and for
+keeping Liquid second rather than primary. The open items that document leaves
+are **not** re-decided here: `d1.3` (newer, unmeasured), Perplexity
+`pplx-decider-v1.3` as the bulk-path challenger, Decider flash, and Gemini
+Decision 1. This document governs the Liquid `d1.2` fallback only; where the two
+disagree on anything about d1.2 specifically, this document wins, because it is
+the measured one. Provider routing and env vars:
+[`configuration.md`](configuration.md).
+
 ## Reconsider when
 
 - A larger benchmark includes `jev_screen` injection states as well as
