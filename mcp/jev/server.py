@@ -60,20 +60,29 @@ Tools:
                   the matches. Costs one jev call per candidate.
 Config:
   JEV_FIND_MAX_CALLS   jev_find's jev-call budget (default 12, hard cap 40).
-  JEV_PROVIDER  typesafe | opencode. Auto: TypeSafe when TYPESAFE_API_KEY is set,
-                else the OpenCode zen relay (default, unchanged).
+  JEV_PROVIDER  typesafe | liquid | opencode. Auto: TypeSafe when TYPESAFE_API_KEY
+                is set, else the OpenCode zen relay (default, unchanged). `liquid`
+                forces Liquid's hosted d1.2 (needs LIQUID_API_KEY).
   JEV_MODEL     model id (opencode default jev-1.13-free; typesafe default jev-latest).
   JEV_ENDPOINT  override the systemone endpoint.
   OPENCODE_ZEN_API_KEY / OPENCODE_API_KEY / JEV_API_KEY  OpenCode zen bearer key
-                  (else read from the profile .env).
-  TYPESAFE_API_KEY   TypeSafe direct bearer key (else read from the profile .env).
+                  (else read from the Hermes `.env`: `~/.hermes/.env` first, so
+                  ONE line serves every profile, then the profile's own `.env`).
+  TYPESAFE_API_KEY   TypeSafe direct bearer key (same two-file lookup).
                   Its presence selects the TypeSafe provider (api.typesafe.ai,
                   same System One request/answer shape).
   JEV_DEBUG=1   print provider/relay probe diagnostics (key never printed).
   JEV_FALLBACK_TO_PAID=1   (opencode only) on jev-1.13-free exhaustion (HTTP
-                429/403) retry the paid model JEV_FALLBACK_MODEL (default
-                jev-1.13); 0 fails open. No-key (Bearer public) never falls back.
-  JEV_FALLBACK_MODEL=jev-1.13   paid model retried on free-tier exhaustion.
+                429/403) retry a paid model in order: TypeSafe jev-1.13.0 when
+                TYPESAFE_API_KEY is set; else Liquid d1.2 when LIQUID_API_KEY is
+                set; else JEV_FALLBACK_MODEL (default jev-1.13) on the same
+                endpoint; 0 fails open. No-key (Bearer public) never falls back.
+  JEV_FALLBACK_MODEL=jev-1.13   paid jev retried on the same opencode endpoint
+                when neither direct-provider key is configured.
+  LIQUID_API_KEY    Liquid AI bearer key (same two-file lookup). Its presence
+                  routes free-tier exhaustion to d1.2 and enables
+                  JEV_PROVIDER=liquid (api.liquid.ai, same answer shape).
+  JEV_FALLBACK_LIQUID_MODEL=d1.2   Liquid model used by that fallback.
 """
 from __future__ import annotations
 
@@ -127,6 +136,20 @@ _TYPESAFE_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 _DEFAULT_TYPESAFE_MODEL = "jev-1.13.0"
 _OPENCODE_KEY_NAMES = ("OPENCODE_API_KEY", "OPENCODE_ZEN_API_KEY", "JEV_API_KEY")
 _TYPESAFE_KEY_NAMES = ("TYPESAFE_API_KEY",)
+
+# Liquid AI's hosted d1 — the same System One request/answer shape (Liquid
+# implements TypeSafe's API and its SDKs work against it), a different host, key
+# and model ids. Used two ways:
+#   JEV_PROVIDER=liquid   -> Liquid becomes the primary target
+#   LIQUID_API_KEY set    -> the free-tier fallback retries d1.2 rather than
+#                            paying jev's $0.042/M for the same decision
+# d1.2, not d1.3-ultra: half of paid jev per input token, 65K state budget, and
+# it has been the documented default for two months (d1/d1.1/d1-ultra are
+# already deprecated). Pin the versioned id; a threshold tuned against one id
+# should name that id, exactly as with jev.
+_LIQUID_ENDPOINT = "https://api.liquid.ai/decisions/v1/systemone"
+_DEFAULT_LIQUID_MODEL = "d1.2"
+_LIQUID_KEY_NAMES = ("LIQUID_API_KEY",)
 
 # Required OpenCode desktop fingerprint for the jev free tier. Without these the
 # relay returns HTTP 403 error code 1010. A real API key is sent as the bearer
@@ -213,8 +236,12 @@ def _load_profile_env_key(
 
 
 def _provider_for(endpoint: str) -> str:
-    """'typesafe' for api.typesafe.ai, else 'opencode' (zen relay)."""
-    return "typesafe" if "typesafe.ai" in endpoint else "opencode"
+    """'typesafe', 'liquid', or 'opencode' (zen relay, the default)."""
+    if "typesafe.ai" in endpoint:
+        return "typesafe"
+    if "liquid.ai" in endpoint:
+        return "liquid"
+    return "opencode"
 
 
 def _clean_key(value: str | None) -> str | None:
@@ -387,6 +414,27 @@ def _typesafe_key() -> str | None:
     return _load_profile_env_key(names=_TYPESAFE_KEY_NAMES)
 
 
+def _liquid_key() -> str | None:
+    """LIQUID_API_KEY from the environment, the credential file, else a Hermes `.env`.
+
+    Same order as `_typesafe_key`: the credential file is what works under Codex
+    (which scrubs the environment of the stdio servers it spawns). The `.env`
+    lookup checks `~/.hermes/.env` before the profile's own file, so one global
+    line serves every profile. No key means no Liquid route at all — d1 has no
+    free tier since `d1:free` was delisted, so there is nothing to attempt
+    anonymously.
+    """
+    value = _clean_key(os.environ.get("LIQUID_API_KEY"))
+    if value and value.strip().lower() in _TYPESAFE_OFF:
+        value = None
+    if value:
+        return value
+    file_value = _key_from_file()
+    if file_value:
+        return None if file_value.strip().lower() in _TYPESAFE_OFF else file_value
+    return _load_profile_env_key(names=_LIQUID_KEY_NAMES)
+
+
 def _resolve_jev_target() -> tuple[str, str, str | None]:
     """Return (endpoint, model, api_key) for the System One call.
 
@@ -394,9 +442,17 @@ def _resolve_jev_target() -> tuple[str, str, str | None]:
     `TYPESAFE_API_KEY` is configured or `JEV_PROVIDER=typesafe`; otherwise the
     OpenCode zen relay (`/zen/v1/systemone`, `jev-1.13-free`) — the default and
     unchanged path. `JEV_PROVIDER=opencode|zen` forces the relay even when a
-    TypeSafe key is present.
+    TypeSafe key is present. `JEV_PROVIDER=liquid` forces Liquid's hosted d1.2.
     """
     explicit = (os.environ.get("JEV_PROVIDER") or "").strip().lower()
+    if explicit in ("liquid", "liquid-ai", "d1"):
+        endpoint = os.environ.get("JEV_ENDPOINT") or ""
+        if "liquid.ai" not in endpoint:
+            endpoint = _LIQUID_ENDPOINT
+        model = os.environ.get("JEV_MODEL") or _DEFAULT_LIQUID_MODEL
+        if model.endswith("-free"):  # a stale zen id must not reach api.liquid.ai
+            model = _DEFAULT_LIQUID_MODEL
+        return endpoint, model, _liquid_key()
     if explicit in ("opencode", "zen", "opencode-zen", "zen-relay"):
         use_typesafe = False
     elif explicit in ("typesafe", "typesafe-direct", "direct"):
@@ -581,16 +637,16 @@ def _analytics_trim(path: str) -> None:
 
 def _jev_ask(state: str, question: str, qtype: str = "noul",
              instructions: str | None = None) -> dict | None:
-    """POST a System One decision query to jev. Returns answers[question].
+    """POST a System One decision query. Returns answers[question].
 
-    Defaults to `jev-1.13-free` (Bearer <key> when a key is configured, else the
-    relay free-tier `Bearer public`). When the free model is exhausted
-    (HTTP 429 — IP/quota rate-limit — or HTTP 403 FreeTierError) AND a real API
-    key is configured AND `JEV_FALLBACK_TO_PAID` != "0", retries the SAME key +
-    endpoint + desktop UA with the paid model `JEV_FALLBACK_MODEL`
-    (default `jev-1.13`). Paid jev bills your opencode account — set
-    `JEV_FALLBACK_TO_PAID=0` to fail-open instead. No-key calls (`Bearer public`)
-    never fall back: no key => no paid route.
+    Defaults to the auto-selected provider: TypeSafe `jev-1.13.0` when its key
+    exists, otherwise OpenCode `jev-1.13-free` (`Bearer <key>` when configured,
+    else the relay free-tier `Bearer public`). When the OpenCode free model is
+    exhausted (HTTP 429 or 403) AND a real OpenCode key is configured AND
+    `JEV_FALLBACK_TO_PAID` != "0", retries in order: TypeSafe `jev-1.13.0`,
+    Liquid `d1.2`, then OpenCode paid `JEV_FALLBACK_MODEL` (default `jev-1.13`).
+    Set `JEV_FALLBACK_TO_PAID=0` to fail-open. No-key public-bearer calls never
+    fall back: no key => no paid route.
 
     Body (per opencode.ai zen docs for jev-1.13-free at /systemone):
       {"model": <id>, "state": <text>, "questions": {
@@ -604,31 +660,35 @@ def _jev_ask(state: str, question: str, qtype: str = "noul",
 
 
 def _systemone_post(state, questions: dict, *, model: str | None = None,
-                    _retry_paid: bool = False) -> dict:
+                    _retry_paid: bool = False,
+                    _target: tuple[str, str, str | None] | None = None) -> dict:
     """POST one System One request carrying ANY number of questions.
 
     One transport for every caller: `_jev_post` sends a single question, `jev_find`
     sends a batch. TypeSafe's docs recommend asking several questions per request,
     so a batch is a first-class path here rather than a second implementation.
-    Returns the `answers` map (possibly empty).
+    Returns the `answers` map (possibly empty). `_target` overrides the resolved
+    provider (the free-tier fallback re-enters here with a different host).
     """
-    endpoint, default_model, key = _resolve_jev_target()
-    required_error = _typesafe_required_error()
+    endpoint, default_model, key = _target or _resolve_jev_target()
+    provider = _provider_for(endpoint)
+    # "TypeSafe is required" is a host policy for the TypeSafe route only; a
+    # Liquid target has its own credential and must not be blocked by it.
+    required_error = _typesafe_required_error() if provider == "typesafe" else None
     if required_error:
         raise RuntimeError(required_error)
     model = model or default_model
-    provider = _provider_for(endpoint)
     # Only *-free models ride the relay's free tier; anything else bills.
     if not str(model).endswith("-free"):
         _USAGE["billable"] = True
     body = {"model": model, "state": state, "questions": questions}
-    if provider == "typesafe":
-        # TypeSafe direct: a real TYPESAFE_API_KEY is required (no public bearer,
-        # no free tier, no paid-model fallback).
+    if provider in ("typesafe", "liquid"):
+        # Direct APIs: a real key is required (no public bearer, no free tier).
+        names = _TYPESAFE_KEY_NAMES if provider == "typesafe" else _LIQUID_KEY_NAMES
         if not key:
             raise RuntimeError(
-                "TYPESAFE_API_KEY is not set but the TypeSafe endpoint was chosen; "
-                "set TYPESAFE_API_KEY (or JEV_PROVIDER=opencode to use the zen relay)."
+                f"{names[0]} is not set but the {provider} endpoint was chosen; "
+                f"set {names[0]} (or drop JEV_PROVIDER to use the zen relay)."
             )
         headers = dict(_TYPESAFE_HEADERS)
         headers["Authorization"] = f"Bearer {key}"
@@ -680,6 +740,41 @@ def _systemone_post(state, questions: dict, *, model: str | None = None,
             and default_model.endswith("-free")
             and e.code in (429, 403)
         ):
+            # TypeSafe first: same model/calibration as the free relay, a
+            # separate funded account from OpenCode Models credits, and no new
+            # credential. Liquid is cheaper but its ranking drift needs a
+            # threshold re-tune, so it stays second.
+            ts_key = _typesafe_key()
+            if ts_key:
+                ts_model = _DEFAULT_TYPESAFE_MODEL
+                _USAGE["billable"] = True
+                if os.environ.get("JEV_DEBUG"):
+                    sys.stderr.write(
+                        f"[jev-debug] free-tier exhausted (HTTP {e.code}); "
+                        f"retrying typesafe {ts_model} (auth=key)\n"
+                    )
+                return _systemone_post(
+                    state, questions, model=ts_model, _retry_paid=False,
+                    _target=(_TYPESAFE_ENDPOINT, ts_model, ts_key),
+                )
+            # Liquid d1.2 second: half paid jev's per-token price and twice the
+            # state budget for the same noul/choice/score answer shape. It only
+            # wins a retry when no TypeSafe credential is configured.
+            liquid_key = _liquid_key()
+            if liquid_key:
+                liquid_model = (
+                    os.environ.get("JEV_FALLBACK_LIQUID_MODEL") or _DEFAULT_LIQUID_MODEL
+                )
+                _USAGE["billable"] = True  # this retry bills the Liquid account
+                if os.environ.get("JEV_DEBUG"):
+                    sys.stderr.write(
+                        f"[jev-debug] free-tier exhausted (HTTP {e.code}); "
+                        f"retrying liquid {liquid_model} (auth=key)\n"
+                    )
+                return _systemone_post(
+                    state, questions, model=liquid_model, _retry_paid=False,
+                    _target=(_LIQUID_ENDPOINT, liquid_model, liquid_key),
+                )
             paid = os.environ.get("JEV_FALLBACK_MODEL", "jev-1.13")
             _USAGE["billable"] = True  # this retry bills the caller's account
             if os.environ.get("JEV_DEBUG"):
@@ -922,8 +1017,17 @@ def _walk_candidates(root: str, pattern: str, terms: list[str],
 
 
 def _jgrep_bin() -> str | None:
-    """The `jgrep` binary if installed (semantic grep over the same jev API)."""
-    return os.environ.get("JGREP_BIN") or shutil.which("jgrep")
+    """The `jgrep` binary if installed (semantic grep over the same jev API).
+
+    jgrep only speaks the zen and TypeSafe targets, so a Liquid provider uses the
+    in-process ranker rather than handing jgrep an endpoint it cannot address.
+    """
+    explicit = os.environ.get("JGREP_BIN")
+    if explicit:
+        return explicit
+    if _provider_for(_resolve_jev_target()[0]) == "liquid":
+        return None
+    return shutil.which("jgrep")
 
 
 def _jgrep_env() -> dict:

@@ -93,14 +93,21 @@ option can be defended on "migration cost" grounds and none needs a fork.
 
 **Missing**
 
-- **No measured comparison between the routes.** `scripts/jev_ab_liquid.py` exists
-  and is shaped correctly (real repo states, the exact batched `{"files":…}` body
-  `jev_find` sends, per-file probabilities, Δprob, 0.5-crossings, top-1
-  agreement), but it has never produced numbers: it needs
-  `OPENCODE_/TYPESAFE_/LIQUID_API_KEY` in the environment and there is no cached
-  result in the repo or the analytics ledger (ledger: 0 rows). Its `PRICE` map
-  also lacks `d1.3`, `d1.3-ultra` and `jev-1.14`, and it hardcodes 6 queries
-  (≈43 decisions) — far below a promotion sample.
+- **Measured comparison exists for Liquid d1.2 only — see
+  [`liquid-d1.2-evaluation.md`](liquid-d1.2-evaluation.md) (2026-11-28, Accepted).**
+  The harness is `scripts/jev_ab_liquid.py` (real repo states, the exact batched
+  `{"files":…}` body `jev_find` sends, per-file probabilities, Δprob,
+  0.5-crossings, top-1 agreement). 23 scored decisions: Liquid mean |Δprob| vs
+  jev **0.157**, **4/23** crossed the 0.5 threshold, top-1 agreement **2/6**
+  queries; Liquid cost ~half of TypeSafe but used 7.9 % more input tokens and
+  was ~51 % slower. That is the evidence behind the TypeSafe-first fallback
+  order. **It also corrects an earlier line in this document:** the harness has
+  produced numbers (§23), and tokens were taken from each API's own `usage`.
+  What remains missing is everything the 23-decision run cannot support: its
+  `PRICE` map lacks `d1.3`, `d1.3-ultra` and `jev-1.14`, it hardcodes 6 queries
+  (≈43 decisions available, 23 scored) — below a promotion sample — and there is
+  no cached raw output or analytics-ledger evidence (`~/.hermes/profiles/dev/logs/
+  jev-mcp-calls.jsonl`: 0 rows; `jev-verify.jsonl`: 1 row).
 - **No per-path provider policy.** The gate path and the bulk-ranking path have
   opposite tolerances for calibration drift, yet `JEV_PROVIDER` is global.
 - **Silent auto-promotion — FIXED 2026-12-12.** `_resolve_jev_target` selects
@@ -119,7 +126,7 @@ option can be defended on "migration cost" grounds and none needs a fork.
 
 | Option | Why not the default |
 |---|---|
-| Liquid `d1.2` primary | Same price as `d1.3` but now the *previous* model; unmeasured ranking drift against thresholds tuned on jev; and the only cost advantage ($0.02 vs $0.042) is $0.20 vs $0.42 per 1,000 full 40 kB batches. |
+| Liquid `d1.2` primary | Same price as `d1.3` but now the *previous* model; **measured** ranking drift against thresholds tuned on jev (23 decisions: mean \|Δprob\| 0.157, 4/23 crossed 0.5, top-1 2/6 — see [`liquid-d1.2-evaluation.md`](liquid-d1.2-evaluation.md)); the only cost advantage ($0.02 vs $0.042) is $0.20 vs $0.42 per 1,000 full 40 kB batches. |
 | Liquid `d1.3` primary, today | Shipped 2026-12-11 — no measurement exists for it here, and it is the cheaper-but-newer sibling of `d1.3-ultra` ($0.042, Decision Index v2.1 76.4, 191 ms in the vendor's own benchmark). Adopt after the A/B, not on release day. Its 65,536-token/question budget is a real advantage for `jev_find`, but only if the ranking holds. |
 | Liquid `d1.3-ultra` | Same $0.042 as jev plus extra question types (`choice` with `order`, `boxes`, audio timestamps) this project never asks for. The docs disagree on which of those `d1.3` already has (one page assigns ranked choices to both `d1.3` and `d1.3-ultra`, the Decisions guide reserves `order` for `d1.3-ultra`) — resolve that before designing around it. |
 | Vercel AI Gateway (E) | Same model, 5 % cheaper than direct, one more account and hop. Not worth a fourth credential at this volume. |
@@ -368,7 +375,10 @@ snapshots; read rank within a snapshot.
   with **no published score at all**, so "d1.3 is as good as Decider v1.3" is an
   assumption, not a measurement. Its family's evidence is genuinely strong
   (ultra at 76.4, d1.2 at 68.7), and a d1.3 near 69 at $0.02 would beat jev on
-  every axis but latency. Measure it; don't assume it.
+  every axis but latency. Measure it; don't assume it. (The d1.2 pin itself is
+  measured — see [`liquid-d1.2-evaluation.md`](liquid-d1.2-evaluation.md): 23
+  decisions, mean |Δprob| 0.157, 4/23 crossing 0.5, top-1 2/6. That is why the
+  fallback order is TypeSafe-first; the open item is `d1.3`, not `d1.2`.)
 
 **One flag before anyone bumps the pin to jev 1.14:** AA prices 1.14 at $156 per 1M
 tasks against 1.13's $42 with the *same* $0.042/M list price — i.e. ~3.7× more
@@ -451,10 +461,16 @@ evidence"**, not "equivalent" and not "worse".
 
 ## What I did not verify
 
-- No live A/B was run in this session: the script needs `OPENCODE_*`,
-  `TYPESAFE_*`, `LIQUID_*` keys in the environment, and my key-presence check was
-  blocked before it executed. Every price/limit above comes from the vendor pages
-  listed below, not from a call made here.
+- The one measured A/B that exists is the d1.2 run above
+  ([`liquid-d1.2-evaluation.md`](liquid-d1.2-evaluation.md), 2026-11-28): real
+  `scripts/jev_ab_liquid.py` output over 23 scored decisions, reproduced for
+  $0.004301 against the published list prices (TypeSafe $0.002841 + Liquid
+  $0.001460). This session did not re-run it — it needs `OPENCODE_*`,
+  `TYPESAFE_*`, `LIQUID_*` keys and this session's key-presence check was blocked
+  before it executed. Every price/limit other than that run's own `usage` comes
+  from the vendor pages listed below, not from a call made here. Note the run's
+  sample is below the promotion criteria in the previous section; it is accepted
+  as the basis for keeping Liquid second, not as a gate for promoting anything.
 - Zen's catalog advertises 64,000 context for `jev-1.13[-free]` while the
   TypeSafe registry lists 32,000 for the same canonical model. Treat **32k** as
   the portable floor; `jev_find`'s 40 kB char batch cap (≈10k tokens) fits either.
@@ -533,7 +549,13 @@ evidence"**, not "equivalent" and not "worse".
   comparison") and `https://docs.liquid.ai/lfm/models/d1.md` for price/limits.
 - Raw v2.1 payload reading — `https://modelsystem.one/news/liquid-d1-3-ultra/`
   (d1.3-ultra 76.434, d1.2 68.695/$63.35/150.05 ms, Jev 1.14 66.234/$156.23/92.05 ms).
-- Local: `mcp/jev/server.py` (`_resolve_jev_target` 441-472, `_systemone_post`
+- **Local:** [`liquid-d1.2-evaluation.md`](liquid-d1.2-evaluation.md) (2026-11-28,
+  Accepted) — the measured d1.2 A/B (23 decisions, mean |Δprob| 0.157, 4/23
+  crossing 0.5, top-1 2/6) behind the TypeSafe-first fallback order; this is the
+  measured counterpart to this document's per-path verdict, and where the
+  fallback order is justified. See also
+  [`configuration.md`](configuration.md) for provider routing and env vars.
+- Local code: `mcp/jev/server.py` (`_resolve_jev_target` 441-472, `_systemone_post`
   662-800, `_FIND_BATCH_CHARS` 959, `jev_find` 1140-1300), `hooks/lib/gates.py`
   (thresholds 37-38), `hooks/claude-codex-jev-verdict.py` (threshold 4000),
   `docs/token-savings.md` (291 in / 21 out measured),
